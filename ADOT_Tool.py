@@ -442,23 +442,29 @@ def device_spec_line(dev):
 # loops, not the core. With those gone it runs the same network 11% to 17%
 # slower than the C28x.
 #
-# The conv model is two prices per core -- a MAC, and a completed
-# accumulation ("window": reset, bias, ReLU/pool compare, and its share of
-# the descale and store) -- because those are the only two things the
-# kernels do a number of times that scales differently with the channel
-# count. Both are solved from the 4- and 12-channel measurements; the
-# 9-channel one is held out and is the accuracy claim.
+# The conv model is three prices per core:
+#   blocks  one written-out 3x3 window (nine MACs) for one input channel;
+#           the dense layer's MACs count nine to a block
+#   out1    a completed accumulation of conv1 (reset, bias, ReLU/pool
+#           compare, its share of the descale and store) -- conv1 has one
+#           input channel and so no channel loop around its block
+#   out2    the same for conv2 and the dense layer, whose accumulations each
+#           run a loop over the input channels
+# With one price per accumulation for every layer (the model until
+# 2026-11-27) the whole-network times came out right but the split between
+# the stages did not: on the 18x16 vibration network it priced S1 14% high
+# and S2-S3 4-7% low on both cores, errors that cancel in a total. Totals
+# alone cannot separate out1 from out2 -- every network has the same mix --
+# so the fit takes the MFCC 4- and 12-channel totals and one measured split
+# stage per core; everything else in KERNEL_MEASUREMENTS is held out.
 #
-# What three measurements can NOT separate, and the model therefore assumes:
-#   * a MAC costs the same in conv1, conv2 and the dense layer. conv2 wraps
-#     nine MACs in an in_c iteration that conv1 does not have; that tail is
-#     folded into the per-MAC price. Stage-by-stage times are the model's
-#     split of a measured TOTAL -- only the totals were measured.
-#   * one input size (65x12), one class count. A different window changes
-#     the ratio of MACs to accumulations, which is exactly what the two
-#     prices are for, but it has not been checked on the board.
-#   * -O0. An optimised build changes both prices and may stop them being
+# Still assumed, not measured:
+#   * -O0. An optimised build changes the prices and may stop them being
 #     constants at all; it needs its own measurements.
+#   * each core running alone. With S1 on the C28x and S2-S3 on the CLA at
+#     the same time, both reach the same LS RAM block: the CLA took 1.5%
+#     longer (2.542 against 2.505 ms) and the C28x 5% (1.070 against
+#     1.017 ms) than either alone.
 #
 # One thing that is NOT symmetric between the cores and is inside these
 # numbers: C28x code runs from flash (3 wait states at 200 MHz, prefetch
@@ -467,13 +473,30 @@ def device_spec_line(dev):
 KERNEL_SETUP = {"input_h": 65, "input_w": 12, "classes": 2, "layers": 2,
                 "pool_w": False, "mhz": 200.0,
                 "note": "MIMII fan 6 dB, 2 classes, 2026-10-04"}
-# "fit": True  -> the two prices are solved from it
-# "fit": False -> held out; nothing is solved from it, so it is the only
-#                 row here free to disagree with the model
+# One row per measured network (or part of one). "input" and "classes"
+# default to KERNEL_SETUP's, "stages" (indices into stage_op_counts: 0 = S1,
+# 1 = S2, 2 = S3) to the whole network. "fit" lists the cores whose prices
+# are solved from the row; on every other core it has a time for, the row is
+# held out -- nothing is solved from it, so it is free to disagree.
+# All -O0, 200 MHz, GPIO-timed on the LaunchPad, each core running alone.
 KERNEL_MEASUREMENTS = [
-    {"channels": 4,  "cpu_ms": 2.7595,  "cla_ms": 3.0605,  "fit": True},
-    {"channels": 9,  "cpu_ms": 9.0890,  "cla_ms": 10.5645, "fit": False},
-    {"channels": 12, "cpu_ms": 14.5315, "cla_ms": 17.0260, "fit": True},
+    {"name": "MFCC 4 ch", "channels": 4,
+     "cpu_ms": 2.7595, "cla_ms": 3.0605, "fit": ("cpu", "cla")},
+    {"name": "MFCC 9 ch", "channels": 9,
+     "cpu_ms": 9.0890, "cla_ms": 10.5645, "fit": ()},
+    {"name": "MFCC 12 ch", "channels": 12,
+     "cpu_ms": 14.5315, "cla_ms": 17.0260, "fit": ("cpu", "cla")},
+    # BLDC model of the letter's Exp. 1 (2026-11): 3 classes
+    {"name": "BLDC 10 ch", "channels": 10, "classes": 3,
+     "cla_ms": 12.66, "fit": ()},
+    # CWRU vibration model of Exp. 2 (2026-11-26): 18x16 log spectrum,
+    # 4 classes; firmware CWRU_Double_Buffer, stages placed per row
+    {"name": "CWRU 9 ch", "channels": 9, "input": (18, 16), "classes": 4,
+     "cpu_ms": 3.0251, "cla_ms": 3.5727, "fit": ()},
+    {"name": "CWRU 9 ch, S1", "channels": 9, "input": (18, 16), "classes": 4,
+     "stages": (0,), "cpu_ms": 1.0165, "fit": ("cpu",)},
+    {"name": "CWRU 9 ch, S2-S3", "channels": 9, "input": (18, 16),
+     "classes": 4, "stages": (1, 2), "cla_ms": 2.5050, "fit": ("cla",)},
 ]
 MFCC_ANCHOR = {"input_h": 65, "input_w": 12, "sr": 16000, "n_fft": 512,
                "hop": 256, "n_mels": 40, "mhz": 200.0, "ms": 32.25,
@@ -658,7 +681,7 @@ def stage_op_counts(ch, layers, ih, iw, ncls, pool_w):
     exactly like conv1_pool_fused_cla()."""
     out = []
     h, w, in_ch = ih, iw, 1
-    for _ in range(layers):
+    for li in range(layers):
         ch_h, ch_w = h - 2, w - 2                      # valid 3x3 conv
         ph, pw = ch_h // 2, (ch_w // 2 if pool_w else ch_w)
         rows = 2 * ph                                  # rows the pool consumes
@@ -673,14 +696,23 @@ def stage_op_counts(ch, layers, ih, iw, ncls, pool_w):
                     "windows": windows,
                     "pooled": ch * ph * pw,
                     "rows": ch * ph,
-                    "channels": ch})
+                    "channels": ch,
+                    # what the timing model prices (see _solve_kernel_costs):
+                    # one written-out 3x3 window per input channel, and the
+                    # accumulation around them -- conv1's, with no channel
+                    # loop, apart from the later layers'
+                    "blocks": windows * in_ch,
+                    "out1": windows if li == 0 else 0,
+                    "out2": windows if li > 0 else 0})
         h, w, in_ch = ph, pw, ch
     fc_in = ch * h * w
     # The dense stage is two loops: one accumulation per class, with a
     # division at the end of it, and no pooling or row/channel structure.
+    # Its MACs are priced as 3x3 blocks, nine at a time.
     out.append({"macs": fc_in * ncls, "taps": fc_in * ncls, "fi": 0,
                 "inc": 0, "windows": ncls, "pooled": 0, "rows": 0,
-                "channels": 0})
+                "channels": 0,
+                "blocks": fc_in * ncls / 9.0, "out1": 0, "out2": ncls})
     return out
 
 
@@ -696,37 +728,46 @@ def _solve_flop_cycles(anchor):
     return max(0.1, (target - o["fixed_cycles"]) / o["flops"])
 
 
-def _kernel_counts(channels):
+PRICED_LEVELS = ("blocks", "out1", "out2")
+
+
+def _kernel_counts(m):
+    """The counts of the stages one KERNEL_MEASUREMENTS row timed."""
     k = KERNEL_SETUP
-    return stage_op_counts(channels, k["layers"], k["input_h"], k["input_w"],
-                           k["classes"], k["pool_w"])
+    ih, iw = m.get("input", (k["input_h"], k["input_w"]))
+    counts = stage_op_counts(m["channels"], k["layers"], ih, iw,
+                             m.get("classes", k["classes"]), k["pool_w"])
+    stages = m.get("stages", range(len(counts)))
+    return [counts[i] for i in stages]
 
 
 def _solve_kernel_costs(core):
-    """Cycles per MAC and per accumulation window on one core ("cpu" or
-    "cla"), from the two measurements marked "fit".
+    """Cycles per 3x3 block, per conv1 accumulation and per later
+    accumulation on one core ("cpu" or "cla"), from the rows whose "fit"
+    names that core.
 
-    Two unknowns, two equations:  cycles = mac * MACs + window * windows.
-    The MAC count grows with channels squared (conv2) and the window count
-    linearly, so two channel counts far apart pin both down. On the CLA the
+    Three unknowns: cycles = blocks*B + out1*A1 + out2*A2. The whole-network
+    totals move blocks against accumulations (channels squared against
+    linear) but keep out1 and out2 in a fixed ratio, so at least one row has
+    to time part of a network for A1 and A2 to come apart. On the CLA the
     task overhead stage_cycles() adds is taken off first, so that the model
-    gives the measurement back exactly."""
-    rows = []
+    gives the fitted measurements back exactly."""
+    A, y, partial = [], [], False
     for m in KERNEL_MEASUREMENTS:
-        if not m["fit"]:
+        if core not in m["fit"]:
             continue
-        counts = _kernel_counts(m["channels"])
+        counts = _kernel_counts(m)
         cycles = m[core + "_ms"] / 1000.0 * KERNEL_SETUP["mhz"] * 1e6
         if core == "cla":
             cycles -= len(counts) * CLA_TASK_OVERHEAD
-        rows.append((float(sum(c["macs"] for c in counts)),
-                     float(sum(c["windows"] for c in counts)), cycles))
-    if len(rows) != 2:
-        raise ValueError("exactly two KERNEL_MEASUREMENTS must be marked fit")
-    (m1, w1, t1), (m2, w2, t2) = rows
-    det = m1 * w2 - m2 * w1
-    return {"taps": (t1 * w2 - t2 * w1) / det,
-            "windows": (m1 * t2 - m2 * t1) / det}
+        A.append([float(sum(c[k] for c in counts)) for k in PRICED_LEVELS])
+        y.append(cycles)
+        partial = partial or "stages" in m
+    if len(A) < len(PRICED_LEVELS) or not partial:
+        raise ValueError(f"{core}: the fit needs {len(PRICED_LEVELS)} rows, "
+                         f"one of them a single stage or a split")
+    sol = np.linalg.lstsq(np.array(A), np.array(y), rcond=None)[0]
+    return dict(zip(PRICED_LEVELS, (float(v) for v in sol)))
 
 
 CYC_FLOP = _solve_flop_cycles(MFCC_ANCHOR)
@@ -761,18 +802,19 @@ def _validation_error(m, core):
     whether the model works. Re-fitting on it would trade the evidence for a
     smaller residual."""
     on_cla = core == "cla"
-    cycles = sum(stage_cycles(c, on_cla) for c in _kernel_counts(m["channels"]))
+    cycles = sum(stage_cycles(c, on_cla) for c in _kernel_counts(m))
     predicted = 1000.0 * cycles / (KERNEL_SETUP["mhz"] * 1e6)
     measured = m[core + "_ms"]
-    return {"channels": m["channels"], "core": core,
+    return {"name": m["name"], "channels": m["channels"], "core": core,
             "note": KERNEL_SETUP["note"],
             "predicted_ms": predicted, "measured_ms": measured,
             "error_pct": 100.0 * (predicted - measured) / measured}
 
 
 VALIDATIONS = [_validation_error(m, core)
-               for m in KERNEL_MEASUREMENTS if not m["fit"]
-               for core in ("cpu", "cla")]
+               for m in KERNEL_MEASUREMENTS
+               for core in ("cpu", "cla")
+               if core + "_ms" in m and core not in m["fit"]]
 # The band the held-out points actually span, which is the honest accuracy
 # claim -- not the fitted points' zero residual.
 VALIDATION_BAND = (min(x["error_pct"] for x in VALIDATIONS),
@@ -783,20 +825,18 @@ def validation_note():
     """The provenance line the screen owes the reader: what the cycle costs
     were fitted on, and how well they predicted what they were not."""
     lo, hi = VALIDATION_BAND
-    fitted = sorted(m["channels"] for m in KERNEL_MEASUREMENTS if m["fit"])
-    held = sorted({v["channels"] for v in VALIDATIONS})
     span = sorted(v["measured_ms"] for v in VALIDATIONS)
     return (f"cycle costs from a -O0 build, both cores measured · fitted on "
-            f"{fitted[0]} and {fitted[-1]} channels · held out: "
-            f"{', '.join(str(c) for c in held)} channels "
-            f"({span[0]:.1f}-{span[-1]:.1f} ms measured) · model lands "
+            f"MFCC 4 and 12 channels and one split stage of the 18x16 "
+            f"vibration network · held out: {len(VALIDATIONS)} measurements "
+            f"({span[0]:.1f}-{span[-1]:.1f} ms) · model lands "
             f"{lo:+.1f}% to {hi:+.1f}%")
 
 
 # Reported, not used: cycles per MAC, for the parts of the GUI that quote a
-# single number.
-CYC_MAC_CLA = CLA_LEVELS["taps"] * CLA_TUNE
-CYC_MAC_CPU = CPU_LEVELS["taps"] * CPU_TUNE
+# single number -- a 3x3 block is nine MACs.
+CYC_MAC_CLA = CLA_LEVELS["blocks"] / 9.0 * CLA_TUNE
+CYC_MAC_CPU = CPU_LEVELS["blocks"] / 9.0 * CPU_TUNE
 
 
 def pipeline_timing(plan, ch, layers, ih, iw, ncls, pool_w, cla_stage,
