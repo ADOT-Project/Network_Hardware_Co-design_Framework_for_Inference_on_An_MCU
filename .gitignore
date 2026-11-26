@@ -8,14 +8,13 @@
 
 # --- the app ---
 !/.gitignore
-!/.gitmodules
 !/README.md
 !/LICENSE
 !/ADOT_Tool.py
 # imported by the app: dataset preparation
 !/adot_dataset.py
-# submodule: the firmware the export patches
-!/CNN_Inference_Edge-AI_with_CLA
+# The firmware (CNN_Inference_Edge-AI_with_CLA/) is its own repository; a
+# checkout placed here is found by the app but not tracked by this repo.
 
 __pycache__/
 *.pyc
