@@ -293,13 +293,16 @@ FIRMWARE_FLASH_KB = 160
 C2000_DEVICES = [
     dict(key="F28379D", name="TMS320F28379D", family="F2837xD", cores=2,
          cpu_mhz=200, cla_mhz=200, cla_type=1,
-         flash_kb=1024, ram_kb=164, pool_kb=24, cla_data_kb=20, cla_prog_kb=4,
+         # 1 MB on the device, 512 KB (256K x 16, sectors A-N at 0x080000-
+         # 0x0BFFFF) per CPU -- see 2837xD_FLASH_CLA_lnk_cpu1.cmd
+         flash_kb=512, ram_kb=164, pool_kb=24, cla_data_kb=20, cla_prog_kb=4,
          pool_exact=True,
          note="This project's board, and the only entry whose CLA split is "
               "measured rather than typical: 2837xD_FLASH_CLA_lnk_cpu1.cmd "
               "gives RAMLS_0_1_2_3_4 = 0x2800 words (20 KB) to data and "
               "RAMLS5_PROG = 0x800 words (4 KB) to program. Device total is "
-              "204 KB of RAM; 164 KB of it is reachable from one C28x."),
+              "204 KB of RAM; 164 KB of it is reachable from one C28x. "
+              "Flash: 1 MB on the device, 512 KB per CPU."),
     dict(key="F28377S", name="TMS320F28377S", family="F2837xS", cores=1,
          cpu_mhz=200, cla_mhz=200, cla_type=1,
          flash_kb=1024, ram_kb=164, pool_kb=24, cla_data_kb=20, cla_prog_kb=4,
@@ -4817,17 +4820,18 @@ class EdgeAiGui(QMainWindow):
         outer.addLayout(head)
 
         self.r_channels = StatTile("channels", "--")
-        self.r_f1 = StatTile("macro-F1", "--")
-        self.r_acc = StatTile("val accuracy", "--")
-        self.r_quant = StatTile("after quantization", "--")
-        self.r_target = StatTile("target · validation", "--")
-        self.r_test = StatTile("target · test", "--")
+        # one big percentage on the panel: the test score. Validation is
+        # shown as the verdict it is used for, quantization as a delta.
+        self.r_target = StatTile("validation · selection", "--")
+        self.r_test = StatTile("test · reported", "--")
+        self.r_test.setStyleSheet(f"QFrame#Tile {{ border: 2px solid {C_ACCENT}; }}")
+        self.r_quant = StatTile("quantization", "--")
         self.r_deploy = StatTile("deployable", "--")
         tiles = QHBoxLayout()
         tiles.setSpacing(10)
-        for t in (self.r_channels, self.r_f1, self.r_acc, self.r_quant,
-                  self.r_target, self.r_test, self.r_deploy):
-            tiles.addWidget(t, 1)
+        for t, stretch in ((self.r_channels, 2), (self.r_target, 3), (self.r_test, 3),
+                           (self.r_quant, 2), (self.r_deploy, 2)):
+            tiles.addWidget(t, stretch)
         outer.addLayout(tiles)
 
         body = QHBoxLayout()
@@ -5805,36 +5809,33 @@ class EdgeAiGui(QMainWindow):
 
         self.r_channels.set_value(s["channels"], note="conv width")
         held = getattr(self, "held_out_scoring", False)
-        self.r_acc.cap.setText("HELD-OUT ACCURACY" if held else "VAL ACCURACY")
-        self.r_f1.set_value(f"{s['f1']:.1f}%",
-                            note=("exported model, held-out recordings" if held else
-                                  "exported model, clean validation"))
-        self.r_acc.set_value(f"{s['acc']:.1f}%",
-                             note="recordings held out of training" if held else
-                                  "validation split")
         if s.get("q_f1") is None:
             self.r_quant.set_value("n/a", note="FLOAT32 export", color=C_MUTED)
         else:
             d = s["q_f1"] - s["f1"]
-            self.r_quant.set_value(f"{s['q_f1']:.1f}%",
-                                   note=f"macro-F1 {d:+.1f} pts",
+            self.r_quant.set_value(f"{d:+.1f} pts",
+                                   note=f"{s['quant']} vs float, macro-F1",
                                    color=C_OK if abs(d) < 1.0 else C_WARN)
         # The target is compared with the WORST case (every seed, clean and
-        # perturbed validation), not with the clean score in the tile next
-        # door -- so that is the number shown beside the verdict.
+        # perturbed validation), not with the clean score -- so the tile
+        # shows the verdict, with both numbers beneath it.
+        clean = s["f1"] if s["metric"] == "Macro-F1" else s["conf"]
         rob = s.get("robust")
+        self.r_target.cap.setText("HELD-OUT · SELECTION" if held else
+                                  "VALIDATION · SELECTION")
         self.r_target.set_value(
             "met" if met else "missed",
-            note=(f"{s['metric']} ≥ {s['target']:g}%" if rob is None else
-                  f"worst case {rob:.1f}% {'≥' if met else '<'} {s['target']:g}%"),
+            note=(f"{s['metric']} {clean:.1f}%" if rob is None else
+                  f"{s['metric']} {clean:.1f}% · worst case {rob:.1f}% "
+                  f"{'≥' if met else '<'} {s['target']:g}%"),
             color=C_OK if met else C_ERR)
         self.r_target.setToolTip(
-            f"The target is {s['metric']} ≥ {s['target']:g}% in the worst case: "
-            f"{N_SEEDS} trainings from different seeds, each scored on the clean "
+            f"Used to choose the epoch and the channel count. The target is "
+            f"{s['metric']} ≥ {s['target']:g}% in the worst case: {N_SEEDS} "
+            f"trainings from different seeds, each scored on the clean "
             f"validation set and on {PERTURB_TRIALS} perturbed copies of it "
-            f"(gain, tilt, noise); the lowest of those scores is what has to "
-            f"reach the target. The Macro-F1 tile shows the exported model on "
-            f"the clean validation set only.")
+            f"(gain, tilt, noise). Exported model on the clean set: acc "
+            f"{s['acc']:.1f}%, macro-F1 {s['f1']:.1f}%, confident acc {s['conf']:.1f}%.")
         # The test set takes part in no choice: one clean pass of the model
         # the board runs, after the search is over.
         t = s.get("test")
@@ -5842,15 +5843,17 @@ class EdgeAiGui(QMainWindow):
             self.r_test.set_value(
                 "n/a", note=("validation is the held-out set" if held else
                              "no separate test set"), color=C_MUTED)
+            self.r_test.note.setStyleSheet("")
             self.r_test.setToolTip(
                 "No independent test: prepare the dataset with a validation "
                 "other than the held-out recordings to get one.")
         else:
             self.r_test.set_value(
-                "achieved" if t["met"] else "missed",
-                note=f"{s['metric']} {t['score']:.1f}% "
-                     f"{'≥' if t['met'] else '<'} {s['target']:g}% ({t['model']})",
-                color=C_OK if t["met"] else C_ERR)
+                f"{t['score']:.1f}%",
+                note=f"{s['metric']}, {t['model']} · target "
+                     f"{'achieved' if t['met'] else 'missed'}")
+            self.r_test.note.setStyleSheet(
+                f"color:{C_OK if t['met'] else C_ERR}; font-weight:600;")
             self.r_test.setToolTip(
                 f"{t['model']} model on the test set, once, after every choice "
                 f"was made: acc {t['acc']:.1f}%, macro-F1 {t['f1']:.1f}%, "
