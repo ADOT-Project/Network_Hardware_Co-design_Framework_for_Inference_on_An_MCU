@@ -1,5 +1,5 @@
 """
-ADOT - BLDC motor acoustic classification (C2000 / F28379D target)
+ADOT - predictive maintenance (C2000 / F28379D target)
 
 Works with the output of prepare_features.py:
     folds/fold0..4.npz  -> architecture search and accuracy reporting
@@ -486,9 +486,20 @@ KERNEL_MEASUREMENTS = [
      "cpu_ms": 9.0890, "cla_ms": 10.5645, "fit": ()},
     {"name": "MFCC 12 ch", "channels": 12,
      "cpu_ms": 14.5315, "cla_ms": 17.0260, "fit": ("cpu", "cla")},
-    # BLDC model of the letter's Exp. 1 (2026-11): 3 classes
+    # BLDC model of the letter's Exp. 1 (2026-11): 3 classes. The C28x
+    # times (2026-11-29, firmware PMC_Dataset_Test with every stage on the
+    # C28x, GPIO19 over the stage, 64 windows) are held out on that core:
+    # the model prices this network 3.4% (0.38 ms) low, two thirds of it in
+    # the dense layer, whose loop is not written out and costs about 20.6
+    # cycles a MAC on the C28x against the ~6.5 a conv MAC costs.
     {"name": "BLDC 10 ch", "channels": 10, "classes": 3,
-     "cla_ms": 12.66, "fit": ()},
+     "cpu_ms": 11.2237, "cla_ms": 12.66, "fit": ()},
+    {"name": "BLDC 10 ch, S1", "channels": 10, "classes": 3,
+     "stages": (0,), "cpu_ms": 3.2385, "fit": ()},
+    {"name": "BLDC 10 ch, S2", "channels": 10, "classes": 3,
+     "stages": (1,), "cpu_ms": 7.6397, "fit": ()},
+    {"name": "BLDC 10 ch, S3", "channels": 10, "classes": 3,
+     "stages": (2,), "cpu_ms": 0.3455, "fit": ()},
     # CWRU vibration model of Exp. 2 (2026-11-26): 18x16 log spectrum,
     # 4 classes; firmware CWRU_Double_Buffer, stages placed per row
     {"name": "CWRU 9 ch", "channels": 9, "input": (18, 16), "classes": 4,
@@ -806,7 +817,7 @@ def _validation_error(m, core):
     predicted = 1000.0 * cycles / (KERNEL_SETUP["mhz"] * 1e6)
     measured = m[core + "_ms"]
     return {"name": m["name"], "channels": m["channels"], "core": core,
-            "note": KERNEL_SETUP["note"],
+            "note": KERNEL_SETUP["note"], "whole": "stages" not in m,
             "predicted_ms": predicted, "measured_ms": measured,
             "error_pct": 100.0 * (predicted - measured) / measured}
 
@@ -815,20 +826,24 @@ VALIDATIONS = [_validation_error(m, core)
                for m in KERNEL_MEASUREMENTS
                for core in ("cpu", "cla")
                if core + "_ms" in m and core not in m["fit"]]
-# The band the held-out points actually span, which is the honest accuracy
-# claim -- not the fitted points' zero residual.
-VALIDATION_BAND = (min(x["error_pct"] for x in VALIDATIONS),
-                   max(x["error_pct"] for x in VALIDATIONS))
+# The band the held-out WHOLE networks span, which is the honest accuracy
+# claim for what the screen predicts -- not the fitted points' zero residual.
+# Single-stage rows are held out too but kept out of the band: a stage can be
+# far off on its own (the C28x dense layer is priced ~3x low) while the
+# network it sits in lands within a few percent.
+WHOLE_VALIDATIONS = [x for x in VALIDATIONS if x["whole"]]
+VALIDATION_BAND = (min(x["error_pct"] for x in WHOLE_VALIDATIONS),
+                   max(x["error_pct"] for x in WHOLE_VALIDATIONS))
 
 
 def validation_note():
     """The provenance line the screen owes the reader: what the cycle costs
     were fitted on, and how well they predicted what they were not."""
     lo, hi = VALIDATION_BAND
-    span = sorted(v["measured_ms"] for v in VALIDATIONS)
+    span = sorted(v["measured_ms"] for v in WHOLE_VALIDATIONS)
     return (f"cycle costs from a -O0 build, both cores measured · fitted on "
             f"MFCC 4 and 12 channels and one split stage of the 18x16 "
-            f"vibration network · held out: {len(VALIDATIONS)} measurements "
+            f"vibration network · held out: {len(WHOLE_VALIDATIONS)} whole networks "
             f"({span[0]:.1f}-{span[-1]:.1f} ms) · model lands "
             f"{lo:+.1f}% to {hi:+.1f}%")
 
@@ -4562,7 +4577,7 @@ class EdgeAiGui(QMainWindow):
         # leftover from when there was only one -- and it went stale the
         # moment another device was picked. The selected part is shown where
         # it is actually information: the device diagram's own heading.
-        self.setWindowTitle("ADOT  |  BLDC acoustic classification")
+        self.setWindowTitle("ADOT  |  Predictive maintenance")
         self.setMinimumSize(1080, 720)
         self.resize(1420, 900)
         self.setStyleSheet(APP_QSS)
