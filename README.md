@@ -24,7 +24,7 @@ Accelerator (CLA).
 | `adot_dataset.py` | Dataset preparation |
 
 The C2000 firmware is a separate repository,
-[CNN_Inference_Edge-AI_with_CLA](https://github.com/CanberKaplan/CNN_Inference_Edge-AI_with_CLA).
+[CNN_Inference_Edge-AI_with_CLA](https://github.com/ADOT-Project/CNN_Inference_Edge-AI_with_CLA).
 The app finds a checkout of it in `CNN_Inference_Edge-AI_with_CLA/` beside
 `ADOT_Tool.py`; a checkout elsewhere is picked once with **CCS project…** in
 the app (or set in `EDGE_AI_FIRMWARE_DIR`).
@@ -34,7 +34,7 @@ the app (or set in `EDGE_AI_FIRMWARE_DIR`).
 ```bash
 git clone https://github.com/ADOT-Project/Network_Hardware_Co-design_Framework_for_Inference_on_An_MCU.git
 cd Network_Hardware_Co-design_Framework_for_Inference_on_An_MCU
-git clone https://github.com/CanberKaplan/CNN_Inference_Edge-AI_with_CLA.git
+git clone https://github.com/ADOT-Project/CNN_Inference_Edge-AI_with_CLA.git
 pip install torch numpy scipy librosa soundfile PyQt5
 python ADOT_Tool.py
 ```
